@@ -7,6 +7,7 @@ from rest_framework.authtoken.models import Token
 from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from django.db.models import Q, Value, F
 from django.db.models.functions import Replace
 from django.db import transaction, IntegrityError, connection
@@ -17,6 +18,7 @@ from django.conf import settings
 from .push import notify_detection
 import os
 import re
+import json
 import zlib
 import base64
 import random, string
@@ -924,6 +926,25 @@ def submit_ticket(request):
 
 
 # ─────────────────────────────────────────
+# HELPER: format one evidence item (file + geotag + capture time)
+# ─────────────────────────────────────────
+def evidence_to_dict(e, request=None):
+    url = e.file.url
+    if request:
+        url = request.build_absolute_uri(url)
+    return {
+        'id': e.id,
+        'url': url,
+        'type': e.file_type,
+        'latitude': e.latitude,
+        'longitude': e.longitude,
+        'accuracy': e.accuracy,
+        'address': e.address,
+        'captured_at': e.captured_at.isoformat() if e.captured_at else None,
+    }
+
+
+# ─────────────────────────────────────────
 # GET TICKETS (for history screen)
 # ─────────────────────────────────────────
 @api_view(['GET'])
@@ -966,10 +987,7 @@ def get_tickets(request):
             'sms_message': ticket_sms_text(t),
             'date_issued':timezone.localtime(t.date_issued).strftime('%b %d, %Y %I:%M %p'),
             'vehicle_color': t.vehicle_color,
-            'evidence': [
-                {'url': request.build_absolute_uri(e.file.url), 'type': e.file_type}
-                for e in t.evidence.all()
-            ],
+            'evidence': [evidence_to_dict(e, request) for e in t.evidence.all()],
             'signature_b64': (
                 base64.b64encode(bytes(sig_bytes)).decode()
                 if sig_bytes else ''
@@ -986,12 +1004,7 @@ def get_tickets(request):
 # ADMIN: helper to format a ticket
 # ─────────────────────────────────────────
 def ticket_to_dict(t, request=None):
-    evidence = []
-    for e in t.evidence.all():
-        url = e.file.url
-        if request:
-            url = request.build_absolute_uri(url)
-        evidence.append({'id': e.id, 'url': url, 'type': e.file_type})
+    evidence = [evidence_to_dict(e, request) for e in t.evidence.all()]
 
     has_signature = (
         TicketSignature.objects.filter(ticket_id=t.id).exists()
@@ -1321,6 +1334,11 @@ def admin_profile_photo(request):
     return Response(_admin_profile_dict(request.user))
 
 
+# ─────────────────────────────────────────
+# MOBILE: upload evidence (photos/videos) with geotag metadata
+# multipart: files = the files, metadata = JSON list in the same order
+#   [{type, latitude, longitude, accuracy, address, captured_at}, ...]
+# ─────────────────────────────────────────
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 def upload_evidence(request, ticket_id):
@@ -1334,16 +1352,48 @@ def upload_evidence(request, ticket_id):
             status=status.HTTP_404_NOT_FOUND
         )
 
+    # metadata = JSON list, same order as the files
+    try:
+        meta = json.loads(request.data.get('metadata') or '[]')
+        if not isinstance(meta, list):
+            meta = []
+    except (ValueError, TypeError):
+        meta = []
+
+    def num(v, lo, hi):
+        try:
+            n = float(v)
+        except (TypeError, ValueError):
+            return None
+        return n if lo <= n <= hi else None
+
     video_ext = ('.mp4', '.mov', '.avi', '.mkv', '.3gp', '.webm')
-    for f in files:
+    for i, f in enumerate(files):
+        m = meta[i] if i < len(meta) and isinstance(meta[i], dict) else {}
+
         is_video = (
-            (f.content_type or '').startswith('video')
+            m.get('type') == 'video'
+            or (f.content_type or '').startswith('video')
             or f.name.lower().endswith(video_ext)
         )
+
+        captured_at = None
+        try:
+            captured_at = parse_datetime(str(m.get('captured_at') or ''))
+            if captured_at and timezone.is_naive(captured_at):
+                captured_at = timezone.make_aware(captured_at, timezone.utc)
+        except (ValueError, TypeError):
+            captured_at = None
+
         Evidence.objects.create(
             ticket=ticket,
             file=f,
             file_type='video' if is_video else 'photo',
+            latitude=num(m.get('latitude'), -90, 90),
+            longitude=num(m.get('longitude'), -180, 180),
+            accuracy=num(m.get('accuracy'), 0, 100000),
+            address=str(m.get('address') or '')[:255],
+            captured_at=captured_at,
         )
 
     return Response({'success': True, 'message': f'{len(files)} file(s) uploaded'})
