@@ -170,7 +170,7 @@ class DeviceToken(models.Model):
 
     
 ## ─────────────────────────────────────────
-# EVIDENCE (photos/videos per ticket)
+# EVIDENCE (photos/videos per ticket, with geotag + capture time)
 # ─────────────────────────────────────────
 class Evidence(models.Model):
     ticket = models.ForeignKey(
@@ -181,6 +181,13 @@ class Evidence(models.Model):
     file = models.FileField(upload_to='evidence/')
     file_type = models.CharField(max_length=10)  # 'photo' or 'video'
     uploaded_at = models.DateTimeField(auto_now_add=True)
+
+    # Geotag + capture time (sent by the mobile app)
+    latitude = models.FloatField(null=True, blank=True)
+    longitude = models.FloatField(null=True, blank=True)
+    accuracy = models.FloatField(null=True, blank=True)  # meters
+    address = models.CharField(max_length=255, blank=True, default='')
+    captured_at = models.DateTimeField(null=True, blank=True)
 
     def __str__(self):
         return f"Evidence for {self.ticket.transaction_code}"
