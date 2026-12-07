@@ -13,6 +13,7 @@ from .views import (
     ticket_signature, admin_ticket_signature, admin_ticket_enforcer_signature,
     admin_profile, admin_profile_photo,
 )
+from .unclamp import list_notifications, mark_notification_read, unclamp_ticket
 
 router = DefaultRouter()
 router.register(r'enforcers', EnforcerViewSet)
@@ -51,4 +52,9 @@ urlpatterns = [
     path('detections/detect/', detect_from_image, name='detect_from_image'),
     path('tickets/<int:ticket_id>/signature/', ticket_signature, name='ticket_signature'),
     path('tickets/<int:ticket_id>/enforcer-signature/', upload_enforcer_signature, name='upload_enforcer_signature'),
+
+    # Unclamp flow
+    path('notifications/', list_notifications, name='list_notifications'),
+    path('notifications/<int:notification_id>/read/', mark_notification_read, name='mark_notification_read'),
+    path('tickets/<int:ticket_id>/unclamp/', unclamp_ticket, name='unclamp_ticket'),
 ] + router.urls
