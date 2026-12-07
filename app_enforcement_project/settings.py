@@ -47,6 +47,7 @@ INSTALLED_APPS = [
     'rest_framework',
     'rest_framework.authtoken',
     'corsheaders',
+    'storages',
     
     # Our app
     'app_enforcement_api',
@@ -133,6 +134,50 @@ USE_TZ = True
 STATIC_URL = 'static/'
 
 STATIC_ROOT = BASE_DIR / 'staticfiles'
+
+# ─────────────────────────────────────────
+# MEDIA STORAGE (Supabase Storage via S3)
+# ─────────────────────────────────────────
+# Render's disk is temporary, so uploads go to Supabase instead.
+# If the keys are not set (e.g. local development), files are saved
+# in the local MEDIA_ROOT folder as before.
+SUPABASE_S3_KEY_ID = os.getenv('SUPABASE_S3_KEY_ID', '')
+SUPABASE_S3_SECRET = os.getenv('SUPABASE_S3_SECRET', '')
+SUPABASE_S3_ENDPOINT = os.getenv('SUPABASE_S3_ENDPOINT', '')
+SUPABASE_S3_REGION = os.getenv('SUPABASE_S3_REGION', 'ap-southeast-2')
+SUPABASE_PROJECT_REF = os.getenv('SUPABASE_PROJECT_REF', 'wzfbikwujbjwgtxosrxv')
+SUPABASE_BUCKET = os.getenv('SUPABASE_BUCKET', 'media')
+
+USE_SUPABASE_STORAGE = bool(
+    SUPABASE_S3_KEY_ID and SUPABASE_S3_SECRET and SUPABASE_S3_ENDPOINT
+)
+
+if USE_SUPABASE_STORAGE:
+    AWS_ACCESS_KEY_ID = SUPABASE_S3_KEY_ID
+    AWS_SECRET_ACCESS_KEY = SUPABASE_S3_SECRET
+    AWS_STORAGE_BUCKET_NAME = SUPABASE_BUCKET
+    AWS_S3_ENDPOINT_URL = SUPABASE_S3_ENDPOINT
+    AWS_S3_REGION_NAME = SUPABASE_S3_REGION
+    AWS_S3_ADDRESSING_STYLE = 'path'
+    AWS_S3_SIGNATURE_VERSION = 's3v4'
+    AWS_QUERYSTRING_AUTH = False      # public bucket, plain URLs
+    AWS_S3_FILE_OVERWRITE = False     # never overwrite a file with the same name
+    AWS_DEFAULT_ACL = None
+
+    # Public URL the browser uses to load the photos
+    AWS_S3_CUSTOM_DOMAIN = (
+        f'{SUPABASE_PROJECT_REF}.supabase.co/storage/v1/object/public/{SUPABASE_BUCKET}'
+    )
+
+    STORAGES = {
+        'default': {'BACKEND': 'storages.backends.s3.S3Storage'},
+        'staticfiles': {'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage'},
+    }
+else:
+    STORAGES = {
+        'default': {'BACKEND': 'django.core.files.storage.FileSystemStorage'},
+        'staticfiles': {'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage'},
+    }
 
 # ─────────────────────────────────────────
 # CORS SETTINGS
