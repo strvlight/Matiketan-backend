@@ -13,7 +13,7 @@ class Migration(migrations.Migration):
 
     dependencies = [
         # >>> REPLACE with your latest migration filename (without .py), e.g. '0020_evidence_geotag'
-        ('app_enforcement_api', '0020_REPLACE_ME'),
+        ('app_enforcement_api', '0020_evidence_geotag'),
     ]
 
     operations = [
