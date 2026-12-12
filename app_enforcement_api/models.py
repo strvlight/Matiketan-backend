@@ -11,9 +11,9 @@ class Enforcer(models.Model):
     contact_number = models.CharField(max_length=15, blank=True)
     is_on_duty = models.BooleanField(default=False)
     date_joined = models.DateTimeField(auto_now_add=True)
-    
+
     profile_photo = models.ImageField(upload_to='enforcer_profiles/', blank=True, null=True)
-    
+
     assigned_area = models.CharField(max_length=255, blank=True, default='')
     photo_data = models.BinaryField(null=True, blank=True)
     photo_type = models.CharField(max_length=50, default='image/jpeg')
@@ -29,7 +29,7 @@ class Enforcer(models.Model):
 
 
 # ---------------------------
-# VIOLATION TYPE (e.g. No Parking, Obstruction) 
+# VIOLATION TYPE (e.g. No Parking, Obstruction)
 # ---------------------------
 class Violation(models.Model):
     name = models.CharField(max_length=100)
@@ -60,7 +60,7 @@ class Ticket(models.Model):
     enforcer = models.ForeignKey(Enforcer, on_delete=models.SET_NULL, null=True)
     status = models.CharField(max_length=10, choices=STATUS_CHOICES, default='unpaid')
     date_issued = models.DateTimeField(auto_now_add=True)
-    date_paid = models.DateTimeField(null=True, blank=True) 
+    date_paid = models.DateTimeField(null=True, blank=True)
 
     # Payment details (entered manually when marking as paid)
     receipt_number = models.CharField(max_length=100, null=True, blank=True, unique=True)
@@ -109,15 +109,17 @@ class Detection(models.Model):
     declined_at = models.DateTimeField(null=True, blank=True)
     last_seen = models.DateTimeField(null=True, blank=True)
     sighting_count = models.PositiveIntegerField(default=1)
-    
+
     def __str__(self):
         return f"Detection - {self.plate_number} ({self.status})"
-    
+
+
 class DeclinedDetection(Detection):
     class Meta:
         proxy = True
         verbose_name = 'Declined detection'
         verbose_name_plural = 'Declined detections'
+
 
 class ConfirmedDetection(Detection):
     class Meta:
@@ -125,12 +127,14 @@ class ConfirmedDetection(Detection):
         verbose_name = 'Confirmed detection'
         verbose_name_plural = 'Confirmed detections'
 
+
 class InProgressDetection(Detection):
     class Meta:
         proxy = True
         verbose_name = 'Claimed detection (in progress)'
-        verbose_name_plural = 'Claimed detections (in progress)'    
-    
+        verbose_name_plural = 'Claimed detections (in progress)'
+
+
 class DetectionImage(models.Model):
     detection = models.OneToOneField(
         Detection, on_delete=models.CASCADE, related_name='image'
@@ -138,14 +142,34 @@ class DetectionImage(models.Model):
     data = models.BinaryField()
     content_type = models.CharField(max_length=50, default='image/jpeg')
     created_at = models.DateTimeField(auto_now_add=True)
-    
+
+
+# ---------------------------
+# DECLINE EVIDENCE (geotagged photo + geotagged video per declined detection)
+# ---------------------------
 class DeclineEvidence(models.Model):
     detection = models.ForeignKey(
         Detection, on_delete=models.CASCADE, related_name='decline_evidence'
     )
-    data = models.BinaryField()
+    file_type = models.CharField(max_length=10, default='photo')  # 'photo' | 'video'
+
+    # photo bytes live in the DB (as before); video is a file on the media storage
+    data = models.BinaryField(null=True, blank=True)
     content_type = models.CharField(max_length=50, default='image/jpeg')
+    video = models.FileField(upload_to='decline_videos/', null=True, blank=True)
+
+    # Geotag + capture time (sent by the mobile app)
+    latitude = models.FloatField(null=True, blank=True)
+    longitude = models.FloatField(null=True, blank=True)
+    accuracy = models.FloatField(null=True, blank=True)  # meters
+    address = models.CharField(max_length=255, blank=True, default='')
+    captured_at = models.DateTimeField(null=True, blank=True)
+
     created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return f"Decline {self.file_type} for detection {self.detection_id}"
+
 
 # Create your models here.
 
@@ -160,7 +184,7 @@ class VehicleRegistration(models.Model):
 
     def __str__(self):
         return self.plate_number
-    
+
 
 class DeviceToken(models.Model):
     user = models.ForeignKey(
@@ -169,7 +193,7 @@ class DeviceToken(models.Model):
     token = models.CharField(max_length=300, unique=True)
     updated_at = models.DateTimeField(auto_now=True)
 
-    
+
 ## ─────────────────────────────────────────
 # EVIDENCE (photos/videos per ticket, with geotag + capture time)
 # ─────────────────────────────────────────
