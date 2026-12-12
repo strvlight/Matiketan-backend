@@ -5,6 +5,7 @@ from rest_framework.permissions import AllowAny, IsAdminUser, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.authtoken.models import Token
 from datetime import timedelta
+from datetime import timezone as dt_timezone
 from decimal import Decimal, InvalidOperation
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
@@ -108,17 +109,17 @@ def ltms_fetch_vehicle(plate):
 
     try:
         res = requests.get(
-    f'{settings.LTMS_SUPABASE_URL}/rest/v1/vehicles',
-    headers={
-        'apikey': settings.LTMS_SERVICE_ROLE_KEY,
-        'Authorization': f'Bearer {settings.LTMS_SERVICE_ROLE_KEY}',
-    },
-    params={
-        'plate_number': f'ilike.{plate}',
-        'select': 'plate_number,vehicle_type,brand,model,color,owners(full_name,mobile_number)',
-    },
-    timeout=5,
-)
+            f'{settings.LTMS_SUPABASE_URL}/rest/v1/vehicles',
+            headers={
+                'apikey': settings.LTMS_SERVICE_ROLE_KEY,
+                'Authorization': f'Bearer {settings.LTMS_SERVICE_ROLE_KEY}',
+            },
+            params={
+                'plate_number': f'ilike.{plate}',
+                'select': 'plate_number,vehicle_type,brand,model,color,owners(full_name,mobile_number)',
+            },
+            timeout=5,
+        )
         res.raise_for_status()
         rows = res.json()
     except Exception as e:
@@ -227,7 +228,8 @@ def logout_view(request):
         {'message': 'Successfully logged out.'},
         status=status.HTTP_200_OK
     )
-    
+
+
 # ─────────────────────────────────────────
 # ADMIN LOGIN (for the web dashboard)
 # ─────────────────────────────────────────
@@ -256,7 +258,8 @@ def admin_login(request):
         'username': user.username,
         'is_superuser': user.is_superuser,
     }, status=status.HTTP_200_OK)
-    
+
+
 # ─────────────────────────────────────────
 # RECEIVE DETECTION FROM YOLOv5+ALPR
 # ─────────────────────────────────────────
@@ -429,7 +432,8 @@ def receive_detection(request):
         request.data.get('confidence_score', 0.0),
         request.FILES.get('image'),
     )
-  
+
+
 @api_view(['POST'])
 @permission_classes([AllowAny])  # protected by the detector key
 @parser_classes([MultiPartParser, FormParser])
@@ -468,6 +472,8 @@ def detect_from_image(request):
         round(best['score'] * 100, 2),
         image,
     )
+
+
 # ─────────────────────────────────────────
 # GET PENDING DETECTIONS (Flutter polls this)
 # ─────────────────────────────────────────
@@ -514,6 +520,98 @@ def get_detection_image(request, detection_id):
     except DetectionImage.DoesNotExist:
         return Response({'error': 'No image.'}, status=status.HTTP_404_NOT_FOUND)
     return HttpResponse(bytes(img.data), content_type=img.content_type)
+
+
+# ─────────────────────────────────────────
+# DECLINE PROOF: validation helpers (geotagged photo + geotagged video)
+# ─────────────────────────────────────────
+DECLINE_VIDEO_EXT = ('.mp4', '.mov', '.3gp', '.webm', '.mkv')
+MAX_DECLINE_VIDEO_BYTES = 60 * 1024 * 1024  # 60 MB
+
+
+def parse_geo_meta(raw):
+    """JSON string from the app -> dict of model fields, or None if invalid."""
+    try:
+        m = json.loads(raw or '{}')
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(m, dict):
+        return None
+
+    def num(v, lo, hi):
+        try:
+            n = float(v)
+        except (TypeError, ValueError):
+            return None
+        return n if lo <= n <= hi else None
+
+    lat = num(m.get('latitude'), -90, 90)
+    lng = num(m.get('longitude'), -180, 180)
+    if lat is None or lng is None:
+        return None
+
+    try:
+        captured = parse_datetime(str(m.get('captured_at') or ''))
+        if captured and timezone.is_naive(captured):
+            captured = timezone.make_aware(captured, dt_timezone.utc)
+    except (ValueError, TypeError):
+        captured = None
+    if captured is None:
+        return None
+
+    return {
+        'latitude': lat,
+        'longitude': lng,
+        'accuracy': num(m.get('accuracy'), 0, 100000),
+        'address': str(m.get('address') or '')[:255],
+        'captured_at': captured,
+    }
+
+
+def validate_decline(request):
+    """Returns (payload, None) or (None, 'error message'). Writes nothing."""
+    reason = str(request.data.get('reason', '')).strip()
+    notes = str(request.data.get('notes', '')).strip()
+
+    if not reason:
+        return None, 'Reason for declining is required.'
+    if reason.lower().startswith('others') and not notes:
+        return None, 'Notes are required when the reason is "Others".'
+
+    photo = request.FILES.get('photo')
+    video = request.FILES.get('video')
+    if not photo:
+        return None, 'Geotagged photo proof is required.'
+    if not video:
+        return None, 'Geotagged video proof is required.'
+
+    if video.size > MAX_DECLINE_VIDEO_BYTES:
+        return None, 'Video is too large (max 60 MB). Record a shorter clip.'
+    if not video.name.lower().endswith(DECLINE_VIDEO_EXT):
+        return None, 'Unsupported video format.'
+
+    photo_geo = parse_geo_meta(request.data.get('photo_meta'))
+    video_geo = parse_geo_meta(request.data.get('video_meta'))
+    if not photo_geo:
+        return None, 'Photo location/time is missing or invalid.'
+    if not video_geo:
+        return None, 'Video location/time is missing or invalid.'
+
+    try:
+        # 1280 wide so the stamped GPS/time text stays readable
+        photo_bytes = compress_image(photo, max_width=1280, quality=80)
+    except Exception:
+        return None, 'The photo is not a valid image.'
+
+    return {
+        'reason': reason,
+        'notes': notes,
+        'photo_bytes': photo_bytes,
+        'photo_geo': photo_geo,
+        'video': video,
+        'video_geo': video_geo,
+    }, None
+
 
 # ─────────────────────────────────────────
 # UPDATE DETECTION STATUS (confirm/decline)
@@ -596,26 +694,39 @@ def update_detection(request, detection_id):
                 return Response({'error': msg, 'status': detection.status},
                                 status=status.HTTP_409_CONFLICT)
 
+            # A decline needs a reason + geotagged photo + geotagged video.
+            # Validate BEFORE changing anything so a bad request writes nothing.
+            decline = None
+            if new_status == 'declined':
+                decline, err = validate_decline(request)
+                if err:
+                    return Response({'error': err},
+                                    status=status.HTTP_400_BAD_REQUEST)
+
             detection.status = new_status
             detection.reviewed_by = me
             detection.claimed_by = None
             detection.claimed_at = None
 
             if new_status == 'declined':
-                detection.decline_reason = str(request.data.get('reason', '')).strip()
-                detection.decline_notes = str(request.data.get('notes', '')).strip()
+                detection.decline_reason = decline['reason']
+                detection.decline_notes = decline['notes']
                 detection.declined_at = timezone.now()
 
             detection.save()
 
             if new_status == 'declined':
-                for f in request.FILES.getlist('evidence'):
-                    try:
-                        DeclineEvidence.objects.create(
-                            detection=detection, data=compress_image(f)
-                        )
-                    except Exception as e:
-                        print(f'[DECLINE] Evidence skipped: {e}')
+                DeclineEvidence.objects.create(
+                    detection=detection, file_type='photo',
+                    data=decline['photo_bytes'], content_type='image/jpeg',
+                    **decline['photo_geo'],
+                )
+                DeclineEvidence.objects.create(
+                    detection=detection, file_type='video',
+                    video=decline['video'],
+                    content_type=decline['video'].content_type or 'video/mp4',
+                    **decline['video_geo'],
+                )
 
     return Response({
         'id': detection.id,
@@ -635,6 +746,7 @@ def register_device(request):
         token=token, defaults={'user': request.user}
     )
     return Response({'ok': True}, status=status.HTTP_200_OK)
+
 
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
@@ -678,6 +790,7 @@ def profile_photo(request):
         return Response({'error': 'No photo.'}, status=status.HTTP_404_NOT_FOUND)
     return HttpResponse(bytes(e.photo_data), content_type=e.photo_type)
 
+
 # ─────────────────────────────────────────
 # DECLINED HISTORY (this enforcer's declines)
 # ─────────────────────────────────────────
@@ -711,14 +824,26 @@ def get_declined_detections(request):
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def get_decline_evidence(request, detection_id):
-    ev = DeclineEvidence.objects.filter(detection_id=detection_id).first()
-    if not ev:
+    ev = DeclineEvidence.objects.filter(
+        detection_id=detection_id, file_type='photo'
+    ).first()
+    if not ev or not ev.data:
         return Response({'error': 'No evidence.'}, status=status.HTTP_404_NOT_FOUND)
     return HttpResponse(bytes(ev.data), content_type=ev.content_type)
 
 
 def _data_url(data, ctype):
     return f"data:{ctype or 'image/jpeg'};base64," + base64.b64encode(bytes(data)).decode()
+
+
+def _geo_dict(ev):
+    return {
+        'latitude': ev.latitude,
+        'longitude': ev.longitude,
+        'accuracy': ev.accuracy,
+        'address': ev.address,
+        'captured_at': ev.captured_at.isoformat() if ev.captured_at else None,
+    }
 
 
 @api_view(['GET'])
@@ -729,14 +854,26 @@ def get_declined_detail(request, detection_id):
     except Detection.DoesNotExist:
         return Response({'error': 'Not found.'}, status=status.HTTP_404_NOT_FOUND)
 
-    images = []
+    images, photo_geo, videos = [], [], []
     di = DetectionImage.objects.filter(detection=d).first()
     if di:
         images.append(_data_url(di.data, di.content_type))
-    for ev in d.decline_evidence.all().order_by('id'):
-        images.append(_data_url(ev.data, ev.content_type))
+        photo_geo.append(None)  # the AI camera photo has no enforcer geotag
 
-    return Response({'id': d.id, 'images': images})
+    for ev in d.decline_evidence.all().order_by('id'):
+        if ev.file_type == 'video' and ev.video:
+            videos.append({
+                'url': request.build_absolute_uri(ev.video.url),
+                **_geo_dict(ev),
+            })
+        elif ev.data:
+            images.append(_data_url(ev.data, ev.content_type))
+            photo_geo.append(_geo_dict(ev))
+
+    # 'images' keeps the old shape, so the current history screen still works
+    return Response({'id': d.id, 'images': images,
+                     'photo_geo': photo_geo, 'videos': videos})
+
 
 # ─────────────────────────────────────────
 # FINES (default amounts; editable in Django Admin > Violations)
@@ -792,7 +929,8 @@ def build_sms_message(ticket, violation_names, total_fine):
         f"2. Vehicle registration (OR/CR)\n\n"
         f"CTTMD Hotline: {CTTMD_HOTLINE}"
     )
-    
+
+
 def ticket_sms_text(t):
     """Rebuild the SMS text of an existing ticket."""
     names = [
@@ -801,7 +939,8 @@ def ticket_sms_text(t):
         if n.strip()
     ]
     fine = t.violation.fine_amount if t.violation else 0
-    return build_sms_message(t, names, fine) 
+    return build_sms_message(t, names, fine)
+
 
 @api_view(['POST', 'GET'])
 @permission_classes([IsAuthenticated])
@@ -825,7 +964,8 @@ def ticket_signature(request, ticket_id):
     if not ticket.signature_data:
         return Response({'error': 'No signature.'},
                         status=status.HTTP_404_NOT_FOUND)
-    return HttpResponse(bytes(ticket.signature_data), content_type='image/png')   
+    return HttpResponse(bytes(ticket.signature_data), content_type='image/png')
+
 
 # ─────────────────────────────────────────
 # SUBMIT TICKET (custom endpoint)
@@ -891,7 +1031,7 @@ def submit_ticket(request):
             plate_number=request.data.get('plate_number', ''),
             vehicle_type=request.data.get('vehicle_type', ''),
             vehicle_color=request.data.get('vehicle_color', ''),
-            driver_name=str(request.data.get('driver_name', '')).strip(), 
+            driver_name=str(request.data.get('driver_name', '')).strip(),
             violation=violation,
             location=request.data.get('location', ''),
             enforcer=enforcer,
@@ -907,7 +1047,7 @@ def submit_ticket(request):
             det.claimed_at = None
             det.save()
 
-        # ── SMS NOTIFICATION ──
+    # ── SMS NOTIFICATION ──
     phone_number = request.data.get('phone_number', '')
     print(f'[TICKET] phone_number received: "{phone_number}"')
     sms_message = build_sms_message(ticket, names, total_fine)
@@ -915,7 +1055,7 @@ def submit_ticket(request):
 
     if phone_number:
         sms_sent = send_sms(phone_number, sms_message)
-    
+
     return Response({
         'id': ticket.id,
         'transaction_code': ticket.transaction_code,
@@ -971,10 +1111,10 @@ def get_tickets(request):
         )
 
     tickets = (Ticket.objects.filter(enforcer=enforcer)
-           .select_related('violation')
-           .prefetch_related('evidence')
-           .order_by('-date_issued'))
-    
+               .select_related('violation')
+               .prefetch_related('evidence')
+               .order_by('-date_issued'))
+
     sigs = {
         s.ticket_id: s.data
         for s in EnforcerSignature.objects.filter(ticket__in=tickets)
@@ -995,9 +1135,9 @@ def get_tickets(request):
             'enforcer_badge': enforcer.badge_id,
             'enforcer_name': enforcer.full_name,
             'status': t.status,
-            'fine_amount': str(t.violation.fine_amount) if t.violation else '0', 
+            'fine_amount': str(t.violation.fine_amount) if t.violation else '0',
             'sms_message': ticket_sms_text(t),
-            'date_issued':timezone.localtime(t.date_issued).strftime('%b %d, %Y %I:%M %p'),
+            'date_issued': timezone.localtime(t.date_issued).strftime('%b %d, %Y %I:%M %p'),
             'vehicle_color': t.vehicle_color,
             'evidence': [evidence_to_dict(e, request) for e in t.evidence.all()],
             'signature_b64': (
@@ -1007,10 +1147,11 @@ def get_tickets(request):
             'date_paid': (
                 timezone.localtime(t.date_paid).strftime('%b %d, %Y %I:%M %p')
                 if t.date_paid else ''
-            ),  
+            ),
         })
 
     return Response(data, status=status.HTTP_200_OK)
+
 
 # ─────────────────────────────────────────
 # ADMIN: helper to format a ticket
@@ -1067,6 +1208,7 @@ def ticket_to_dict(t, request=None):
         'vehicle_color': t.vehicle_color,
     }
 
+
 # ─────────────────────────────────────────
 # ADMIN: search tickets by plate or TX code
 # ─────────────────────────────────────────
@@ -1077,8 +1219,8 @@ def admin_search_tickets(request):
     status_filter = request.query_params.get('status', '').strip().lower()
 
     tickets = Ticket.objects.select_related('violation', 'enforcer', 'processed_by').prefetch_related('evidence').annotate(
-    plate_clean=Replace('plate_number', Value(' '), Value(''))
-).order_by('-date_issued')
+        plate_clean=Replace('plate_number', Value(' '), Value(''))
+    ).order_by('-date_issued')
 
     if q:
         tickets = tickets.filter(
@@ -1192,6 +1334,7 @@ def admin_ticket_enforcer_signature(request, ticket_id):
     if not sig:
         return Response({'error': 'No signature.'}, status=status.HTTP_404_NOT_FOUND)
     return HttpResponse(bytes(sig.data), content_type=sig.content_type)
+
 
 # ─────────────────────────────────────────
 # ADMIN: create an enforcer account
@@ -1394,7 +1537,7 @@ def upload_evidence(request, ticket_id):
         try:
             captured_at = parse_datetime(str(m.get('captured_at') or ''))
             if captured_at and timezone.is_naive(captured_at):
-                captured_at = timezone.make_aware(captured_at, timezone.utc)
+                captured_at = timezone.make_aware(captured_at, dt_timezone.utc)
         except (ValueError, TypeError):
             captured_at = None
 
@@ -1449,6 +1592,7 @@ def upload_enforcer_signature(request, ticket_id):
         return Response({'error': 'Signature already saved.'}, status=status.HTTP_409_CONFLICT)
 
     return Response({'success': True}, status=status.HTTP_201_CREATED)
+
 
 # ─────────────────────────────────────────
 # VIEWSETS (CRUD)
