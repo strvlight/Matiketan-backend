@@ -16,7 +16,6 @@ from django.contrib.auth.models import User
 from django.http import HttpResponse
 from django.conf import settings
 from .push import notify_detection
-from .unclamp import create_unclamp_notification
 import os
 import re
 import json
@@ -896,6 +895,7 @@ def submit_ticket(request):
             violation=violation,
             location=request.data.get('location', ''),
             enforcer=enforcer,
+            clamp_id=str(request.data.get('clamp_id', '')).strip().upper(),
             status='unpaid',
         )
         if enforcer_signature_png:
@@ -923,6 +923,7 @@ def submit_ticket(request):
         'vehicle_color': ticket.vehicle_color,
         'vehicle_type': ticket.vehicle_type,
         'driver_name': ticket.driver_name,
+        'clamp_id': ticket.clamp_id,
         'violation': ticket.violation.name,
         'location': ticket.location,
         'enforcer_badge': enforcer.badge_id,
@@ -988,6 +989,7 @@ def get_tickets(request):
             'plate_number': t.plate_number,
             'vehicle_type': t.vehicle_type,
             'driver_name': t.driver_name,
+            'clamp_id': t.clamp_id,
             'violation': t.violation.name if t.violation else '',
             'location': t.location,
             'enforcer_badge': enforcer.badge_id,
@@ -997,11 +999,6 @@ def get_tickets(request):
             'sms_message': ticket_sms_text(t),
             'date_issued':timezone.localtime(t.date_issued).strftime('%b %d, %Y %I:%M %p'),
             'vehicle_color': t.vehicle_color,
-            'clamp_status': t.clamp_status,
-            'unclamped_at': (
-                timezone.localtime(t.unclamped_at).strftime('%b %d, %Y %I:%M %p')
-                if t.unclamped_at else ''
-            ),
             'evidence': [evidence_to_dict(e, request) for e in t.evidence.all()],
             'signature_b64': (
                 base64.b64encode(bytes(sig_bytes)).decode()
@@ -1039,6 +1036,7 @@ def ticket_to_dict(t, request=None):
         'plate_number': t.plate_number,
         'vehicle_type': t.vehicle_type,
         'driver_name': t.driver_name,
+        'clamp_id': t.clamp_id,
         'violation': t.violation.name if t.violation else '',
         'fine_amount': str(t.violation.fine_amount) if t.violation else '0',
         'location': t.location,
@@ -1067,9 +1065,6 @@ def ticket_to_dict(t, request=None):
         'has_enforcer_signature': has_enforcer_signature,
         'evidence': evidence,
         'vehicle_color': t.vehicle_color,
-        'clamp_status': t.clamp_status,
-        'unclamped_at': t.unclamped_at.isoformat() if t.unclamped_at else None,
-        'unclamped_by': t.unclamped_by.full_name if t.unclamped_by else None,
     }
 
 # ─────────────────────────────────────────
@@ -1081,7 +1076,7 @@ def admin_search_tickets(request):
     q = request.query_params.get('q', '').strip().upper()
     status_filter = request.query_params.get('status', '').strip().lower()
 
-    tickets = Ticket.objects.select_related('violation', 'enforcer', 'processed_by', 'unclamped_by').prefetch_related('evidence').annotate(
+    tickets = Ticket.objects.select_related('violation', 'enforcer', 'processed_by').prefetch_related('evidence').annotate(
     plate_clean=Replace('plate_number', Value(' '), Value(''))
 ).order_by('-date_issued')
 
@@ -1171,13 +1166,6 @@ def admin_mark_paid(request, ticket_id):
     except IntegrityError:
         return Response({'error': 'That receipt number is already used on another ticket.'},
                         status=status.HTTP_400_BAD_REQUEST)
-
-    # Notify the issuing enforcer that the vehicle is ready for unclamp
-    # (never blocks the settlement)
-    try:
-        create_unclamp_notification(ticket)
-    except Exception as e:
-        print(f'[UNCLAMP] notification failed: {e}')
 
     return Response(ticket_to_dict(ticket, request), status=status.HTTP_200_OK)
 
