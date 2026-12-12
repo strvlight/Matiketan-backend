@@ -54,6 +54,7 @@ class Ticket(models.Model):
     vehicle_type = models.CharField(max_length=50, blank=True)
     driver_name = models.CharField(max_length=100, blank=True, default='')
     vehicle_color = models.CharField(max_length=30, blank=True, default='')
+    clamp_id = models.CharField(max_length=30, blank=True, default='')
     violation = models.ForeignKey(Violation, on_delete=models.SET_NULL, null=True)
     location = models.CharField(max_length=255)
     enforcer = models.ForeignKey(Enforcer, on_delete=models.SET_NULL, null=True)
