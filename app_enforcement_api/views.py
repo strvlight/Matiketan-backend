@@ -1665,3 +1665,28 @@ def fix_gps_locations(request):
     return HttpResponse(
         '<br>'.join(done) + f'<hr>Fixed this run: {len(done)}<br>Remaining: {remaining}'
     )
+
+
+# ─────────────────────────────────────────
+# ADMIN: change own password (settings page)
+# ─────────────────────────────────────────
+@api_view(['POST'])
+@permission_classes([IsAdminUser])
+def admin_change_password(request):
+    current = str(request.data.get('current_password') or '')
+    new = str(request.data.get('new_password') or '')
+
+    def fail(message):
+        return Response({'error': message}, status=status.HTTP_400_BAD_REQUEST)
+
+    if not request.user.check_password(current):
+        return fail('Current password is incorrect.')
+    if (len(new) < 8 or not re.search(r'[a-z]', new) or not re.search(r'[A-Z]', new)
+            or not re.search(r'\d', new) or not re.search(r'[^A-Za-z0-9]', new)):
+        return fail('New password does not meet the requirements.')
+    if new == current:
+        return fail('New password must be different from the current one.')
+
+    request.user.set_password(new)
+    request.user.save()
+    return Response({'ok': True})
