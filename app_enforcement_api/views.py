@@ -715,6 +715,9 @@ def update_detection(request, detection_id):
 
             detection.save()
 
+            if new_status == 'confirmed':
+                attach_detection_photo(detection, request.data.get('ticket_id'), me)
+
             if new_status == 'declined':
                 DeclineEvidence.objects.create(
                     detection=detection, file_type='photo',
@@ -1690,3 +1693,22 @@ def admin_change_password(request):
     request.user.set_password(new)
     request.user.save()
     return Response({'ok': True})
+
+
+def attach_detection_photo(detection, ticket_id, enforcer):
+    from django.core.files.base import ContentFile
+    ticket = Ticket.objects.filter(id=ticket_id, enforcer=enforcer).first()
+    img = DetectionImage.objects.filter(detection=detection).first()
+    name = f'detection_{detection.id}'
+    if not ticket or not img or Evidence.objects.filter(ticket=ticket, file__contains=name).exists():
+        return
+    try:
+        Evidence.objects.create(
+            ticket=ticket,
+            file=ContentFile(bytes(img.data), name=f'{name}.jpg'),
+            file_type='photo',
+            address=(detection.location or '')[:255],
+            captured_at=detection.detected_at,
+        )
+    except Exception as e:
+        print(f'[DETECTION PHOTO] failed: {e}')
