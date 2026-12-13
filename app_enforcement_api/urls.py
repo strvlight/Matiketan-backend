@@ -11,7 +11,7 @@ from .views import (
     get_declined_detections, get_decline_evidence, get_declined_detail,
     admin_login, admin_search_tickets, admin_mark_paid, admin_create_enforcer, admin_enforcer_photo,
     ticket_signature, admin_ticket_signature, admin_ticket_enforcer_signature,
-    admin_profile, admin_profile_photo,
+    admin_profile, admin_profile_photo, admin_change_password,
 )
 
 router = DefaultRouter()
@@ -41,6 +41,7 @@ urlpatterns = [
     path('admin/enforcers/<int:enforcer_id>/photo/', admin_enforcer_photo, name='admin_enforcer_photo'),
     path('admin/profile/', admin_profile, name='admin_profile'),
     path('admin/profile/photo/', admin_profile_photo, name='admin_profile_photo'),
+    path('admin/change-password/', admin_change_password, name='admin_change_password'),
     path('detections/<int:detection_id>/image/', get_detection_image, name='detection_image'),
     path('detections/declined/', get_declined_detections, name='declined_detections'),
     path('detections/<int:detection_id>/evidence/', get_decline_evidence, name='decline_evidence'),
